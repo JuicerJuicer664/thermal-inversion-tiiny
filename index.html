@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Thermal Inversion Simulation</title>
+    <style>
+        :root {
+            --text-main: #f7fafc;
+            --text-light: #ffffff;
+            --card-bg: rgba(15, 23, 42, 0.75);
+            --accent: #63b3ed;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: #0f172a;
+            margin: 0;
+            padding: 20px;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+        }
+        .sim-container {
+            position: relative;
+            width: 100%;
+            max-width: 900px;
+            height: 600px;
+            border-radius: 16px;
+            overflow: hidden;
+            box-shadow: 0 25px 50px -12px rgba(0,0,0,0.5);
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        .ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none; /* Let clicks pass through to buttons */
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 30px;
+            box-sizing: border-box;
+        }
+        .controls-card {
+            pointer-events: auto;
+            background: var(--card-bg);
+            padding: 24px;
+            border-radius: 16px;
+            width: 340px;
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+            border: 1px solid rgba(255,255,255,0.1);
+            color: var(--text-main);
+        }
+        h2 {
+            margin: 0 0 12px 0;
+            font-size: 1.5rem;
+            font-weight: 700;
+            letter-spacing: -0.025em;
+        }
+        p.desc {
+            margin: 0 0 24px 0;
+            font-size: 0.95rem;
+            color: #cbd5e0;
+            line-height: 1.6;
+        }
+        .toggle-group {
+            display: flex;
+            gap: 8px;
+            background: rgba(0,0,0,0.3);
+            padding: 6px;
+            border-radius: 10px;
+            border: 1px solid rgba(255,255,255,0.05);
+        }
+        button {
+            flex: 1;
+            padding: 10px 16px;
+            border: none;
+            background: transparent;
+            color: #a0aec0;
+            font-weight: 600;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: all 0.2s ease-in-out;
+            font-size: 0.9rem;
+        }
+        button:hover {
+            color: var(--text-light);
+        }
+        button.active {
+            background: rgba(255,255,255,0.1);
+            color: var(--text-light);
+            box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+            border: 1px solid rgba(255,255,255,0.1);
+        }
+        .legend {
+            pointer-events: auto;
+            background: var(--card-bg);
+            color: #e2e8f0;
+            padding: 14px 24px;
+            border-radius: 12px;
+            align-self: flex-end;
+            backdrop-filter: blur(12px);
+            -webkit-backdrop-filter: blur(12px);
+            border: 1px solid rgba(255,255,255,0.1);
+            font-size: 0.9rem;
+            font-weight: 500;
+            display: flex;
+            gap: 24px;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+        }
+        .legend-item {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        .dot {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            box-shadow: 0 0 8px rgba(0,0,0,0.5);
+        }
+        .dot.cold { background: #90cdf4; } /* Updated to match the light blue labels */
+        .dot.warm { background: #ed8936; } /* Updated to match the orange/peach labels */
+        .dot.pm { background: rgba(100,100,100,0.9); }
+    </style>
+</head>
+<body>
+
+<div class="sim-container">
+    <!-- The Live Physics Simulation -->
+    <canvas id="simCanvas"></canvas>
+    
+    <!-- UI Overlay -->
+    <div class="ui-layer">
+        <div class="controls-card">
+            <h2>Portland Air Quality</h2>
+            <p class="desc" id="status-desc">
+                <strong>Normal Conditions:</strong> Warm air naturally rises, carrying pollutants up and away from the Portland metro area.
+            </p>
+            <div class="toggle-group">
+                <button id="btn-normal" class="active" onclick="setInversion(false)">Normal Day</button>
+                <button id="btn-inversion" onclick="setInversion(true)">Thermal Inversion</button>
+            </div>
+        </div>
+        
+        <div class="legend">
+            <div class="legend-item"><div class="dot cold"></div> Cooler Air</div>
+            <div class="legend-item"><div class="dot warm"></div> Warmer Air</div>
+            <div class="legend-item"><div class="dot pm"></div> PM2.5 Pollutants</div>
+        </div>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('simCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    // Set exact dimensions to avoid blur
+    canvas.width = 900;
+    canvas.height = 600;
+
+    // Simulation State
+    let isInversion = false;
+    let inversionTransition = 0; // Goes from 0 (Normal) to 1 (Inversion) smoothly
+
+    // Particles array
+    const particles = [];
+    const cars = []; // Track I-5 traffic
+    
+    // Pre-generate static trees so they don't glitch/jitter every frame
+    const trees = [];
+    for (let i = -10; i < 480; i += 25 + Math.random() * 15) {
+        if (i > 110 && i < 230) continue; // Skip industrial zone
+        trees.push({
+            x: i,
+            height: 50 + Math.random() * 45,
+            width: 25 + Math.random() * 15
+        });
+    }
+
+    function setInversion(state) {
+        isInversion = state;
+        document.getElementById('btn-normal').classList.toggle('active', !state);
+        document.getElementById('btn-inversion').classList.toggle('active', state);
+        
+        const desc = document.getElementById('status-desc');
+        if (state) {
+            desc.innerHTML = "<strong>Thermal Inversion:</strong> Warm air moves in over cooler surface air. This acts as a 'lid', trapping Portland's traffic and industrial emissions close to the ground.";
+        } else {
+            desc.innerHTML = "<strong>Normal Conditions:</strong> Warm air naturally rises, carrying pollutants up and away from the Portland metro area.";
+        }
+    }
+
+    class Particle {
+        constructor(originX, originY, isTraffic = false) {
+            this.x = originX + (Math.random() * 20 - 10);
+            this.y = originY;
+            
+            // Scaled back particle size and opacity for realism
+            this.size = isTraffic ? Math.random() * 3 + 1 : Math.random() * 5 + 3;
+            
+            // Initial velocity (rising)
+            this.vx = (Math.random() - 0.5) * (isTraffic ? 0.5 : 1.0);
+            this.vy = -(Math.random() * (isTraffic ? 1.0 : 1.5) + 0.5);
+            
+            this.life = 0;
+            this.maxLife = Math.random() * 250 + 150;
+            this.opacity = isTraffic ? 0.15 : 0.4;
+        }
+
+        update() {
+            this.life++;
+            
+            // The inversion layer "ceiling"
+            const ceilingY = 250;
+            
+            if (isInversion && this.y < ceilingY + 50) {
+                // Particles approach the warm inversion layer and lose vertical momentum
+                const pushDownForce = 0.08 * inversionTransition;
+                this.vy += pushDownForce;
+                
+                // Spread out horizontally when trapped over the city
+                if (this.vy > -0.5) {
+                    this.vx += (Math.random() - 0.5) * 0.2 * inversionTransition;
+                    this.vx += 0.05 * inversionTransition; // Slight wind drift
+                }
+            }
+            
+            this.x += this.vx;
+            this.y += this.vy;
+            this.size += 0.02;
+            this.opacity = Math.max(0, 0.8 * (1 - (this.life / this.maxLife)));
+        }
+
+        draw() {
+            ctx.beginPath();
+            ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2);
+            ctx.fillStyle = `rgba(70, 70, 70, ${this.opacity})`;
+            ctx.fill();
+        }
+    }
+
+    function drawPortland() {
+        // Draw Mt. Hood in the background with more detail
+        ctx.fillStyle = "rgba(200, 212, 224, 0.25)";
+        ctx.beginPath();
+        ctx.moveTo(250, canvas.height);
+        ctx.lineTo(600, canvas.height - 320); // Main Peak
+        ctx.lineTo(650, canvas.height - 250); // Jagged edge
+        ctx.lineTo(700, canvas.height - 270); // Secondary Peak
+        ctx.lineTo(1000, canvas.height);
+        ctx.fill();
+        
+        // Detailed Snow cap
+        ctx.fillStyle = "rgba(255, 255, 255, 0.35)";
+        ctx.beginPath();
+        ctx.moveTo(600, canvas.height - 320);
+        ctx.lineTo(550, canvas.height - 250);
+        ctx.lineTo(580, canvas.height - 240);
+        ctx.lineTo(600, canvas.height - 270);
+        ctx.lineTo(620, canvas.height - 240);
+        ctx.lineTo(650, canvas.height - 250);
+        ctx.lineTo(700, canvas.height - 270);
+        ctx.lineTo(680, canvas.height - 220);
+        ctx.lineTo(630, canvas.height - 210);
+        ctx.lineTo(610, canvas.height - 230);
+        ctx.fill();
+
+        // Portland Skyline (Downtown)
+        // Background buildings
+        ctx.fillStyle = '#162032';
+        ctx.fillRect(520, canvas.height - 180, 70, 180);
+        ctx.fillRect(810, canvas.height - 210, 50, 210);
+        ctx.fillRect(660, canvas.height - 150, 90, 150);
+
+        // Foreground detailed buildings
+        ctx.fillStyle = '#1e293b';
+        
+        // Big Pink (US Bancorp) - angled roof
+        ctx.beginPath();
+        ctx.moveTo(690, canvas.height);
+        ctx.lineTo(690, canvas.height - 340);
+        ctx.lineTo(740, canvas.height - 340);
+        ctx.lineTo(760, canvas.height - 300);
+        ctx.lineTo(760, canvas.height);
+        ctx.fill();
+
+        // KOIN Center (Stepped pyramid top)
+        ctx.fillRect(580, canvas.height - 240, 50, 240);
+        ctx.fillRect(585, canvas.height - 270, 40, 30);
+        ctx.fillRect(595, canvas.height - 300, 20, 30);
+        ctx.beginPath();
+        ctx.moveTo(595, canvas.height - 300);
+        ctx.lineTo(605, canvas.height - 320);
+        ctx.lineTo(615, canvas.height - 300);
+        ctx.fill();
+
+        // Wells Fargo Center
+        ctx.fillRect(770, canvas.height - 280, 55, 280);
+        ctx.fillStyle = 'rgba(255,255,255,0.03)';
+        for(let w = 775; w < 820; w += 10) {
+            ctx.fillRect(w, canvas.height - 270, 4, 270);
+        }
+
+        // Willamette River
+        ctx.fillStyle = '#0b1320';
+        ctx.fillRect(0, canvas.height - 80, canvas.width, 80);
+        
+        // River reflections
+        ctx.fillStyle = 'rgba(255,255,255,0.05)';
+        ctx.fillRect(580, canvas.height - 70, 50, 4);
+        ctx.fillRect(690, canvas.height - 60, 70, 4);
+        ctx.fillRect(770, canvas.height - 50, 55, 4);
+
+        // Marquam / Steel Bridge hybrid structure
+        const bridgeY = canvas.height - 110;
+        ctx.fillStyle = '#273549';
+        ctx.fillRect(0, bridgeY, canvas.width, 12);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(0, bridgeY + 12, canvas.width, 8);
+        
+        // Bridge trusses/arches
+        ctx.strokeStyle = '#334155';
+        ctx.lineWidth = 4;
+        for(let i = 20; i < canvas.width; i += 180) {
+            ctx.beginPath();
+            ctx.moveTo(i, bridgeY);
+            ctx.lineTo(i + 90, bridgeY - 40);
+            ctx.lineTo(i + 180, bridgeY);
+            ctx.stroke();
+            // Vertical supports
+            for(let j = i+20; j < i+180; j+=20) {
+                ctx.beginPath();
+                ctx.moveTo(j, bridgeY);
+                const h = bridgeY - (40 - Math.abs(j - (i+90)) * (40/90));
+                ctx.lineTo(j, h);
+                ctx.stroke();
+            }
+            // Pillars into river
+            ctx.fillStyle = '#1e293b';
+            ctx.fillRect(i + 80, bridgeY + 20, 20, 90);
+        }
+
+        // Evergreen Trees (PNW vibes) - Rendered statically
+        trees.forEach(tree => {
+            const ty = canvas.height - 70;
+            
+            // Back/Bottom layer (darker)
+            ctx.fillStyle = '#0a1710';
+            ctx.beginPath();
+            ctx.moveTo(tree.x - 5, ty + 10);
+            ctx.lineTo(tree.x + tree.width / 2, ty - tree.height * 0.65);
+            ctx.lineTo(tree.x + tree.width + 5, ty + 10);
+            ctx.fill();
+            
+            // Front/Top layer (slightly lighter)
+            ctx.fillStyle = '#0f2418';
+            ctx.beginPath();
+            ctx.moveTo(tree.x, ty);
+            ctx.lineTo(tree.x + tree.width / 2, ty - tree.height);
+            ctx.lineTo(tree.x + tree.width, ty);
+            ctx.fill();
+        });
+
+        // Industrial Zone (Swan Island / NW Industrial)
+        ctx.fillStyle = '#162032';
+        ctx.fillRect(130, canvas.height - 140, 90, 60);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(160, canvas.height - 220, 15, 100); // Smokestack
+        // Little red lights on smokestack
+        ctx.fillStyle = 'rgba(255, 50, 50, 0.8)';
+        ctx.fillRect(162, canvas.height - 220, 4, 4);
+        ctx.fillRect(162, canvas.height - 180, 4, 4);
+    }
+
+    function updateAndDrawCars() {
+        const bridgeY = canvas.height - 110;
+        // Spawn cars on bridge (Reduced traffic/emission for a cleaner look)
+        if(Math.random() < 0.04) cars.push({x: -20, y: bridgeY - 6, speed: 2.5 + Math.random(), dir: 1}); // Rightbound
+        if(Math.random() < 0.04) cars.push({x: canvas.width + 20, y: bridgeY + 2, speed: -(2.5 + Math.random()), dir: -1}); // Leftbound
+
+        for(let i = cars.length - 1; i >= 0; i--) {
+            let c = cars[i];
+            c.x += c.speed;
+            
+            // Draw car
+            ctx.fillStyle = c.dir > 0 ? 'rgba(252, 129, 129, 0.8)' : 'rgba(226, 232, 240, 0.8)'; 
+            ctx.fillRect(c.x, c.y, 10, 4);
+
+            // Cars emit PM2.5 much less frequently now
+            if(Math.random() < 0.05) {
+                particles.push(new Particle(c.x + (c.dir > 0 ? -4 : 4), c.y, true));
+            }
+
+            // Remove cars off-screen
+            if(c.x < -40 || c.x > canvas.width + 40) cars.splice(i, 1);
+        }
+    }
+
+    function drawAtmosphere() {
+        // Smoothly transition the factor based on the state
+        if (isInversion && inversionTransition < 1) inversionTransition += 0.015;
+        if (!isInversion && inversionTransition > 0) inversionTransition -= 0.015;
+
+        const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+        
+        // Color definitions - High-fidelity moody PNW
+        const coolBlue = [47, 72, 88]; // Darker moody overcast sky
+        const warmOrange = [180, 150, 110]; // Sepia/smoggy inversion layer
+        const coldGround = [80, 100, 120]; // Cold damp ground
+        const warmGround = [140, 160, 175]; // Normal clear day ground
+
+        const r1 = Math.floor(coolBlue[0]);
+        const g1 = Math.floor(coolBlue[1]);
+        const b1 = Math.floor(coolBlue[2]);
+
+        const midR = Math.floor(warmOrange[0] * inversionTransition + coolBlue[0] * (1 - inversionTransition));
+        const midG = Math.floor(warmOrange[1] * inversionTransition + coolBlue[1] * (1 - inversionTransition));
+        const midB = Math.floor(warmOrange[2] * inversionTransition + coolBlue[2] * (1 - inversionTransition));
+
+        const botR = Math.floor(coldGround[0] * inversionTransition + warmGround[0] * (1 - inversionTransition));
+        const botG = Math.floor(coldGround[1] * inversionTransition + warmGround[1] * (1 - inversionTransition));
+        const botB = Math.floor(coldGround[2] * inversionTransition + warmGround[2] * (1 - inversionTransition));
+
+        grad.addColorStop(0, `rgb(${r1}, ${g1}, ${b1})`); 
+        grad.addColorStop(0.5, `rgb(${midR}, ${midG}, ${midB})`); 
+        grad.addColorStop(1, `rgb(${botR}, ${botG}, ${botB})`); 
+
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+
+    function drawLabels() {
+        // Draw Temperature layer labels over everything else
+        ctx.font = "600 14px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif";
+        ctx.textAlign = "right";
+        
+        // Add a subtle drop shadow so text is always readable over buildings
+        ctx.shadowColor = "rgba(15, 23, 42, 0.9)";
+        ctx.shadowBlur = 4;
+        ctx.shadowOffsetX = 1;
+        ctx.shadowOffsetY = 1;
+        
+        ctx.fillStyle = "rgba(255,255,255,0.9)";
+        ctx.fillText("Upper Atmosphere (Cool)", canvas.width - 30, 80);
+        
+        if (inversionTransition > 0.05) {
+            ctx.fillStyle = `rgba(237, 137, 54, ${inversionTransition * 0.9 + 0.1})`;
+            ctx.fillText("Inversion Layer (Warm)", canvas.width - 30, 220); // Moved up slightly to clear roofs
+            
+            ctx.fillStyle = `rgba(144, 205, 244, ${inversionTransition * 0.9 + 0.1})`;
+            ctx.fillText("Trapped Surface Air (Cold)", canvas.width - 30, 450);
+        } else {
+            ctx.fillStyle = `rgba(237, 137, 54, ${(1 - inversionTransition) * 0.8 + 0.2})`;
+            ctx.fillText("Surface Air (Warm)", canvas.width - 30, 450);
+        }
+
+        // Reset shadow for next frame
+        ctx.shadowColor = "transparent";
+        ctx.shadowBlur = 0;
+        ctx.shadowOffsetX = 0;
+        ctx.shadowOffsetY = 0;
+    }
+
+    function animate() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        drawAtmosphere();
+
+        // Emit new particles from industrial smokestack (Greatly reduced for realism)
+        const emitChance = isInversion ? 0.6 : 0.3;
+        if (Math.random() < emitChance && particles.length < 500) { 
+            particles.push(new Particle(167, canvas.height - 220, false));
+        }
+
+        // Update and draw particles
+        for (let i = particles.length - 1; i >= 0; i--) {
+            const p = particles[i];
+            p.update();
+            p.draw();
+            
+            if (p.life >= p.maxLife || p.y < -50 || p.x > canvas.width + 50) {
+                particles.splice(i, 1);
+            }
+        }
+
+        drawPortland();
+        updateAndDrawCars();
+        drawLabels(); // Added label drawing at the very end so it overlays the buildings
+
+        requestAnimationFrame(animate);
+    }
+
+    // Initialize UI description text
+    setInversion(false);
+
+    // Start simulation
+    animate();
+
+</script>
+</body>
+</html>
